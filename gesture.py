@@ -176,14 +176,22 @@ with HandLandmarker.create_from_options(options) as landmarker:
                 # Get hand label ("Left" or "Right")
                 hand_label = latest_result.handedness[i][0].display_name
 
-                # Draw the skeleton manually — the old mp_draw.draw_landmarks()
-                # doesn't work directly with the new result format
+                # Define the 21 connections between landmarks manually
+                # Each tuple is (landmark_index_A, landmark_index_B)
+                HAND_CONNECTIONS = [
+                    (0,1),(1,2),(2,3),(3,4),       # Thumb
+                    (0,5),(5,6),(6,7),(7,8),       # Index finger
+                    (0,9),(9,10),(10,11),(11,12),  # Middle finger
+                    (0,13),(13,14),(14,15),(15,16),# Ring finger
+                    (0,17),(17,18),(18,19),(19,20),# Pinky
+                    (5,9),(9,13),(13,17)           # Palm knuckle line
+                ]
+
+                # Draw the skeleton lines
                 h, w, _ = frame.shape
-                for connection in mp.solutions.hands.HAND_CONNECTIONS:
-                    start = hand_landmarks[connection[0]]
-                    end   = hand_landmarks[connection[1]]
-                    x1, y1 = int(start.x * w), int(start.y * h)
-                    x2, y2 = int(end.x * w),   int(end.y * h)
+                for a, b in HAND_CONNECTIONS:
+                    x1, y1 = int(hand_landmarks[a].x * w), int(hand_landmarks[a].y * h)
+                    x2, y2 = int(hand_landmarks[b].x * w), int(hand_landmarks[b].y * h)
                     cv2.line(frame, (x1, y1), (x2, y2), (0, 200, 200), 2)
 
                 # Draw landmark dots
