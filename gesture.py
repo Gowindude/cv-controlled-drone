@@ -34,46 +34,44 @@ HAND_CONNECTIONS = [
 def count_fingers(landmarks, hand_label, orientation):
     """
     Returns how many fingers are up (0-5).
-    landmarks   : list of 21 landmark objects from MediaPipe
-    hand_label  : "Left" or "Right"
-    orientation : "UP", "DOWN", "LEFT", "RIGHT"
+    Uses distance from wrist to tip vs wrist to knuckle — works in any orientation.
+    If tip is farther from wrist than knuckle, the finger is extended.
     """
     count = 0
+    wrist = landmarks[0]
 
     # --- Thumb ---
+    # Still use axis comparison for thumb since it extends sideways,
+    # but compare tip to wrist with a looser threshold
     if orientation in ("UP", "DOWN"):
         if hand_label == "Right":
-            # Loosened threshold — 0.02 instead of 0.05
             if landmarks[4].x < landmarks[0].x - 0.02:
                 count += 1
         else:
             if landmarks[4].x > landmarks[0].x + 0.02:
                 count += 1
-
     elif orientation in ("LEFT", "RIGHT"):
         if abs(landmarks[4].y - landmarks[0].y) > 0.05:
             count += 1
 
-    # --- Four fingers (index, middle, ring, pinky) ---
-    for tip_idx, pip_idx in zip(FINGER_TIPS[1:], FINGER_PIPS[1:]):
+    # --- Four fingers ---
+    # Distance from wrist to tip vs wrist to knuckle (MCP, the base joint)
+    # MCP joints are landmarks 5, 9, 13, 17
+    FINGER_MCPS = [5, 9, 13, 17]
+    for tip_idx, mcp_idx in zip(FINGER_TIPS[1:], FINGER_MCPS):
         tip = landmarks[tip_idx]
-        pip = landmarks[pip_idx]
+        mcp = landmarks[mcp_idx]
 
-        if orientation == "UP":
-            if tip.y < pip.y:
-                count += 1
-        elif orientation == "DOWN":
-            if tip.y > pip.y:
-                count += 1
-        elif orientation == "LEFT":
-            if tip.x < pip.x:
-                count += 1
-        elif orientation == "RIGHT":
-            if tip.x > pip.x:
-                count += 1
+        # Euclidean distance from wrist to tip
+        tip_dist = ((tip.x - wrist.x) ** 2 + (tip.y - wrist.y) ** 2) ** 0.5
+        # Euclidean distance from wrist to knuckle
+        mcp_dist = ((mcp.x - wrist.x) ** 2 + (mcp.y - wrist.y) ** 2) ** 0.5
+
+        # Finger is extended if tip is farther from wrist than its knuckle
+        if tip_dist > mcp_dist * 1.2:  # 1.2 gives a small buffer to avoid false positives
+            count += 1
 
     return count
-
 
 def get_orientation(landmarks):
     """
@@ -93,7 +91,6 @@ def get_orientation(landmarks):
     else:
         return "LEFT" if dx < 0 else "RIGHT"
 
-
 def get_palm_facing(landmarks, hand_label, orientation):
     """
     Detects if the palm is facing TOWARD the camera or AWAY.
@@ -104,18 +101,16 @@ def get_palm_facing(landmarks, hand_label, orientation):
     pinky_mcp = landmarks[17]
 
     if orientation == "UP":
-        # Index knuckle right of pinky = palm toward (right hand)
         if hand_label == "Right":
-            return "TOWARD" if index_mcp.x > pinky_mcp.x else "AWAY"
-        else:
             return "TOWARD" if index_mcp.x < pinky_mcp.x else "AWAY"
+        else:
+            return "TOWARD" if index_mcp.x > pinky_mcp.x else "AWAY"
 
     elif orientation == "DOWN":
-        # Flipped vertically — relationship inverts
         if hand_label == "Right":
-            return "TOWARD" if index_mcp.x < pinky_mcp.x else "AWAY"
-        else:
             return "TOWARD" if index_mcp.x > pinky_mcp.x else "AWAY"
+        else:
+            return "TOWARD" if index_mcp.x < pinky_mcp.x else "AWAY"
 
     elif orientation == "RIGHT":
         # Index knuckle above pinky = palm toward (right hand)
