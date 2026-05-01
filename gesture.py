@@ -24,56 +24,46 @@ def count_fingers(landmarks, hand_label, orientation):
     """
     Returns how many fingers are up (0-5).
     landmarks   : list of 21 landmark objects from MediaPipe
-    hand_label  : "Left" or "Right" (as seen by MediaPipe — mirrored from your view)
+    hand_label  : "Left" or "Right"
     orientation : "UP", "DOWN", "LEFT", "RIGHT"
     """
     count = 0
 
     # --- Thumb ---
-    # The thumb sticks out SIDEWAYS, so we compare X positions.
-    # For a right hand in normal (UP) orientation:
-    #   thumb tip (4) should be to the LEFT of thumb base (3) when extended
-    #   MediaPipe labels are MIRRORED from the camera's perspective,
-    #   so "Right" hand in camera view = "Left" in MediaPipe label
+    # Compare tip (4) to wrist (0) instead of base (3) — gives a wider
+    # threshold so the thumb only counts when genuinely extended outward,
+    # not just slightly off to the side
     if orientation in ("UP", "DOWN"):
         if hand_label == "Right":
-            # Thumb extended = tip is to the left of base (smaller X)
-            if landmarks[4].x < landmarks[3].x:
+            # Right hand: thumb extended = tip is clearly left of wrist
+            if landmarks[4].x < landmarks[0].x - 0.05:
                 count += 1
         else:
-            if landmarks[4].x > landmarks[3].x:
+            # Left hand: thumb extended = tip is clearly right of wrist
+            if landmarks[4].x > landmarks[0].x + 0.05:
                 count += 1
 
     elif orientation in ("LEFT", "RIGHT"):
-        # When hand is sideways, thumb extends up or down
-        # Compare Y instead — tip should be above base (smaller Y) when extended
-        if landmarks[4].y < landmarks[3].y:
+        # Hand is sideways: thumb extends up or down relative to wrist
+        if landmarks[4].y < landmarks[0].y - 0.05:
             count += 1
 
     # --- Four fingers (index, middle, ring, pinky) ---
-    # A finger is "up" if its tip is further along the extension axis
-    # than its second joint (PIP).
+    # Unchanged — tip vs PIP joint works reliably for these
     for tip_idx, pip_idx in zip(FINGER_TIPS[1:], FINGER_PIPS[1:]):
         tip = landmarks[tip_idx]
         pip = landmarks[pip_idx]
 
         if orientation == "UP":
-            # Fingers point upward: tip.y should be LESS than pip.y
             if tip.y < pip.y:
                 count += 1
-
         elif orientation == "DOWN":
-            # Fingers point downward: tip.y should be GREATER than pip.y
             if tip.y > pip.y:
                 count += 1
-
         elif orientation == "LEFT":
-            # Fingers point left: tip.x should be LESS than pip.x
             if tip.x < pip.x:
                 count += 1
-
         elif orientation == "RIGHT":
-            # Fingers point right: tip.x should be GREATER than pip.x
             if tip.x > pip.x:
                 count += 1
 
@@ -102,30 +92,29 @@ def get_orientation(landmarks):
 def get_palm_facing(landmarks, hand_label, orientation):
     """
     Detects if the palm is facing TOWARD the camera or AWAY from it.
-    Uses the position of the thumb relative to the index knuckle.
+    Uses pinky knuckle (17) instead of thumb tip — stays stable regardless
+    of what the thumb is doing.
     Returns: "TOWARD" or "AWAY"
     """
-    thumb_tip = landmarks[4]
-    index_mcp = landmarks[5]  # Index finger knuckle
+    pinky_mcp  = landmarks[17]  # Pinky knuckle — stable side-of-hand marker
+    index_mcp  = landmarks[5]   # Index knuckle
 
     if orientation in ("UP", "DOWN"):
-        # For a right hand pointing up, if thumb is to the LEFT (smaller x)
-        # of the index knuckle, the palm faces the camera.
+        # Palm toward camera = index knuckle is to the right of pinky knuckle
+        # (for right hand in mirrored view)
         if hand_label == "Right":
-            return "TOWARD" if thumb_tip.x < index_mcp.x else "AWAY"
+            return "TOWARD" if index_mcp.x > pinky_mcp.x else "AWAY"
         else:
-            return "TOWARD" if thumb_tip.x > index_mcp.x else "AWAY"
+            return "TOWARD" if index_mcp.x < pinky_mcp.x else "AWAY"
 
     elif orientation in ("LEFT", "RIGHT"):
-        # For a right hand pointing right, if the thumb is ABOVE (smaller y)
-        # the index knuckle, the palm faces the camera.
+        # Hand sideways: palm toward camera = index knuckle is above pinky knuckle
         if hand_label == "Right":
-            return "TOWARD" if thumb_tip.y < index_mcp.y else "AWAY"
+            return "TOWARD" if index_mcp.y < pinky_mcp.y else "AWAY"
         else:
-            return "TOWARD" if thumb_tip.y > index_mcp.y else "AWAY"
+            return "TOWARD" if index_mcp.y > pinky_mcp.y else "AWAY"
 
     return "UNKNOWN"
-
 
 # --- Shared result state ---
 # The new API runs detection in a callback on a separate thread,
