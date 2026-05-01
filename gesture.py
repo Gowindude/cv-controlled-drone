@@ -1,17 +1,14 @@
 import cv2
 import mediapipe as mp
+import numpy as np
 
-# --- Setup ---
-# MediaPipe Hands gives us the 21 landmarks per hand
-mp_hands = mp.solutions.hands
-mp_draw  = mp.solutions.drawing_utils
-
-hands = mp_hands.Hands(
-    static_image_mode=False,   # False = treat input as video stream (faster)
-    max_num_hands=1,           # Only track one hand to keep things simple
-    min_detection_confidence=0.7,
-    min_tracking_confidence=0.7
-)
+# --- New MediaPipe API classes ---
+# These replace the old mp.solutions.hands approach
+BaseOptions = mp.tasks.BaseOptions
+HandLandmarker = mp.tasks.vision.HandLandmarker
+HandLandmarkerOptions = mp.tasks.vision.HandLandmarkerOptions
+HandLandmarkerResult = mp.tasks.vision.HandLandmarkerResult
+VisionRunningMode = mp.tasks.vision.RunningMode
 
 # Which landmark index is the TIP of each finger?
 # Thumb=4, Index=8, Middle=12, Ring=16, Pinky=20
@@ -108,8 +105,8 @@ def get_palm_facing(landmarks, hand_label, orientation):
     Uses the position of the thumb relative to the index knuckle.
     Returns: "TOWARD" or "AWAY"
     """
-    thumb_tip  = landmarks[4]
-    index_mcp  = landmarks[5]  # Index finger knuckle
+    thumb_tip = landmarks[4]
+    index_mcp = landmarks[5]  # Index finger knuckle
 
     if orientation in ("UP", "DOWN"):
         # For a right hand pointing up, if thumb is to the LEFT (smaller x)
@@ -130,56 +127,88 @@ def get_palm_facing(landmarks, hand_label, orientation):
     return "UNKNOWN"
 
 
-# --- Main loop ---
+# --- Shared result state ---
+# The new API runs detection in a callback on a separate thread,
+# so we store the latest result in a variable the main loop can read
+latest_result = None
+
+def on_result(result: HandLandmarkerResult, output_image: mp.Image, timestamp_ms: int):
+    global latest_result
+    latest_result = result
+
+
+# --- Build the landmarker ---
+options = HandLandmarkerOptions(
+    base_options=BaseOptions(model_asset_path="hand_landmarker.task"),
+    running_mode=VisionRunningMode.LIVE_STREAM,  # Continuous webcam mode
+    num_hands=1,
+    min_hand_detection_confidence=0.7,
+    min_hand_presence_confidence=0.7,
+    min_tracking_confidence=0.7,
+    result_callback=on_result                    # Called automatically each frame
+)
+
 cap = cv2.VideoCapture(0)  # 0 = default webcam
 
-while True:
-    success, frame = cap.read()
-    if not success:
-        break
+with HandLandmarker.create_from_options(options) as landmarker:
+    while True:
+        success, frame = cap.read()
+        if not success:
+            break
 
-    # Flip the frame so it acts like a mirror (more natural to use)
-    frame = cv2.flip(frame, 1)
+        # Flip the frame so it acts like a mirror (more natural to use)
+        frame = cv2.flip(frame, 1)
 
-    # MediaPipe expects RGB, but OpenCV gives BGR — convert
-    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        # MediaPipe expects RGB, but OpenCV gives BGR — convert
+        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
-    # Process the frame — this is where MediaPipe finds the hand
-    results = hands.process(rgb_frame)
+        # Wrap in a MediaPipe Image object
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
 
-    if results.multi_hand_landmarks:
-        # Loop over each hand detected (we set max=1, so at most one)
-        for hand_landmarks, hand_info in zip(
-            results.multi_hand_landmarks,
-            results.multi_handedness
-        ):
-            # Draw the skeleton on screen
-            mp_draw.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)
+        # Send frame to landmarker — result comes back via on_result callback
+        timestamp_ms = int(cap.get(cv2.CAP_PROP_POS_MSEC))
+        landmarker.detect_async(mp_image, timestamp_ms)
 
-            # Get the raw list of 21 landmarks
-            lm = hand_landmarks.landmark
+        # Draw results if we have them
+        if latest_result and latest_result.hand_landmarks:
+            for i, hand_landmarks in enumerate(latest_result.hand_landmarks):
 
-            # MediaPipe labels are mirrored — "Right" in MediaPipe = right hand
-            # in the MIRRORED image, which is your actual right hand
-            hand_label = hand_info.classification[0].label
+                # Get hand label ("Left" or "Right")
+                hand_label = latest_result.handedness[i][0].display_name
 
-            orientation  = get_orientation(lm)
-            finger_count = count_fingers(lm, hand_label, orientation)
-            palm_facing  = get_palm_facing(lm, hand_label, orientation)
+                # Draw the skeleton manually — the old mp_draw.draw_landmarks()
+                # doesn't work directly with the new result format
+                h, w, _ = frame.shape
+                for connection in mp.solutions.hands.HAND_CONNECTIONS:
+                    start = hand_landmarks[connection[0]]
+                    end   = hand_landmarks[connection[1]]
+                    x1, y1 = int(start.x * w), int(start.y * h)
+                    x2, y2 = int(end.x * w),   int(end.y * h)
+                    cv2.line(frame, (x1, y1), (x2, y2), (0, 200, 200), 2)
 
-            # Display results on screen
-            cv2.putText(frame, f"Fingers : {finger_count}",  (10, 50),
-                        cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 255, 0), 2)
-            cv2.putText(frame, f"Pointing: {orientation}",   (10, 95),
-                        cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 200, 0), 2)
-            cv2.putText(frame, f"Palm    : {palm_facing}",   (10, 135),
-                        cv2.FONT_HERSHEY_SIMPLEX, 1.0, (200, 100, 255), 2)
+                # Draw landmark dots
+                for lm in hand_landmarks:
+                    cx, cy = int(lm.x * w), int(lm.y * h)
+                    cv2.circle(frame, (cx, cy), 4, (255, 255, 255), -1)
 
-    cv2.imshow("Hand Gesture", frame)
+                orientation  = get_orientation(hand_landmarks)
+                finger_count = count_fingers(hand_landmarks, hand_label, orientation)
+                palm_facing  = get_palm_facing(hand_landmarks, hand_label, orientation)
 
-    # Press 'q' to quit
-    if cv2.waitKey(1) & 0xFF == ord('q'):
-        break
+                cv2.putText(frame, f"Fingers : {finger_count}", (10, 50),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 255, 0), 2)
+                cv2.putText(frame, f"Pointing: {orientation}",  (10, 95),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 200, 0), 2)
+                cv2.putText(frame, f"Palm    : {palm_facing}",  (10, 135),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.0, (200, 100, 255), 2)
 
+        cv2.imshow("Hand Gesture", frame)
+
+        # Press 'q' to quit
+        if cv2.waitKey(1) & 0xFF == ord('q'):
+            break
+
+# Stop the webcam and free it for other programs to use
 cap.release()
+# Close all OpenCV display windows
 cv2.destroyAllWindows()
