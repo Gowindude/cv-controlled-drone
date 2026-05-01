@@ -19,6 +19,17 @@ FINGER_TIPS = [4, 8, 12, 16, 20]
 # Thumb uses index 3 instead (its anatomy is different)
 FINGER_PIPS = [3, 6, 10, 14, 18]
 
+# The 21 connections between landmarks that form the hand skeleton
+# Each tuple is (landmark_index_A, landmark_index_B)
+HAND_CONNECTIONS = [
+    (0,1),(1,2),(2,3),(3,4),        # Thumb
+    (0,5),(5,6),(6,7),(7,8),        # Index finger
+    (0,9),(9,10),(10,11),(11,12),   # Middle finger
+    (0,13),(13,14),(14,15),(15,16), # Ring finger
+    (0,17),(17,18),(18,19),(19,20), # Pinky
+    (5,9),(9,13),(13,17)            # Palm knuckle line
+]
+
 
 def count_fingers(landmarks, hand_label, orientation):
     """
@@ -30,26 +41,20 @@ def count_fingers(landmarks, hand_label, orientation):
     count = 0
 
     # --- Thumb ---
-    # Compare tip (4) to wrist (0) instead of base (3) — gives a wider
-    # threshold so the thumb only counts when genuinely extended outward,
-    # not just slightly off to the side
     if orientation in ("UP", "DOWN"):
         if hand_label == "Right":
-            # Right hand: thumb extended = tip is clearly left of wrist
-            if landmarks[4].x < landmarks[0].x - 0.05:
+            # Loosened threshold — 0.02 instead of 0.05
+            if landmarks[4].x < landmarks[0].x - 0.02:
                 count += 1
         else:
-            # Left hand: thumb extended = tip is clearly right of wrist
-            if landmarks[4].x > landmarks[0].x + 0.05:
+            if landmarks[4].x > landmarks[0].x + 0.02:
                 count += 1
 
     elif orientation in ("LEFT", "RIGHT"):
-        # Hand is sideways: thumb extends up or down relative to wrist
-        if landmarks[4].y < landmarks[0].y - 0.05:
+        if abs(landmarks[4].y - landmarks[0].y) > 0.05:
             count += 1
 
     # --- Four fingers (index, middle, ring, pinky) ---
-    # Unchanged — tip vs PIP joint works reliably for these
     for tip_idx, pip_idx in zip(FINGER_TIPS[1:], FINGER_PIPS[1:]):
         tip = landmarks[tip_idx]
         pip = landmarks[pip_idx]
@@ -91,28 +96,40 @@ def get_orientation(landmarks):
 
 def get_palm_facing(landmarks, hand_label, orientation):
     """
-    Detects if the palm is facing TOWARD the camera or AWAY from it.
-    Uses pinky knuckle (17) instead of thumb tip — stays stable regardless
-    of what the thumb is doing.
-    Returns: "TOWARD" or "AWAY"
+    Detects if the palm is facing TOWARD the camera or AWAY.
+    The index/pinky knuckle relationship flips depending on orientation,
+    so each direction needs its own comparison.
     """
-    pinky_mcp  = landmarks[17]  # Pinky knuckle — stable side-of-hand marker
-    index_mcp  = landmarks[5]   # Index knuckle
+    index_mcp = landmarks[5]
+    pinky_mcp = landmarks[17]
 
-    if orientation in ("UP", "DOWN"):
-        # Palm toward camera = index knuckle is to the right of pinky knuckle
-        # (for right hand in mirrored view)
+    if orientation == "UP":
+        # Index knuckle right of pinky = palm toward (right hand)
         if hand_label == "Right":
             return "TOWARD" if index_mcp.x > pinky_mcp.x else "AWAY"
         else:
             return "TOWARD" if index_mcp.x < pinky_mcp.x else "AWAY"
 
-    elif orientation in ("LEFT", "RIGHT"):
-        # Hand sideways: palm toward camera = index knuckle is above pinky knuckle
+    elif orientation == "DOWN":
+        # Flipped vertically — relationship inverts
+        if hand_label == "Right":
+            return "TOWARD" if index_mcp.x < pinky_mcp.x else "AWAY"
+        else:
+            return "TOWARD" if index_mcp.x > pinky_mcp.x else "AWAY"
+
+    elif orientation == "RIGHT":
+        # Index knuckle above pinky = palm toward (right hand)
         if hand_label == "Right":
             return "TOWARD" if index_mcp.y < pinky_mcp.y else "AWAY"
         else:
             return "TOWARD" if index_mcp.y > pinky_mcp.y else "AWAY"
+
+    elif orientation == "LEFT":
+        # Flipped horizontally — relationship inverts
+        if hand_label == "Right":
+            return "TOWARD" if index_mcp.y > pinky_mcp.y else "AWAY"
+        else:
+            return "TOWARD" if index_mcp.y < pinky_mcp.y else "AWAY"
 
     return "UNKNOWN"
 
@@ -130,7 +147,7 @@ def on_result(result: HandLandmarkerResult, output_image: mp.Image, timestamp_ms
 options = HandLandmarkerOptions(
     base_options=BaseOptions(model_asset_path="hand_landmarker.task"),
     running_mode=VisionRunningMode.LIVE_STREAM,  # Continuous webcam mode
-    num_hands=1,
+    num_hands=2,
     min_hand_detection_confidence=0.7,
     min_hand_presence_confidence=0.7,
     min_tracking_confidence=0.7,
@@ -159,24 +176,25 @@ with HandLandmarker.create_from_options(options) as landmarker:
         landmarker.detect_async(mp_image, timestamp_ms)
 
         # Draw results if we have them
-        if latest_result and latest_result.hand_landmarks:
-            for i, hand_landmarks in enumerate(latest_result.hand_landmarks):
+        if latest_result:
+            # Take a local snapshot to avoid race condition between
+            # the callback thread updating latest_result mid-loop
+            result_snapshot = latest_result
 
-                # Get hand label ("Left" or "Right")
-                hand_label = latest_result.handedness[i][0].display_name
+            # Guard against handedness and landmarks going out of sync
+            num_hands = min(
+                len(result_snapshot.hand_landmarks),
+                len(result_snapshot.handedness)
+            )
 
-                # Define the 21 connections between landmarks manually
-                # Each tuple is (landmark_index_A, landmark_index_B)
-                HAND_CONNECTIONS = [
-                    (0,1),(1,2),(2,3),(3,4),       # Thumb
-                    (0,5),(5,6),(6,7),(7,8),       # Index finger
-                    (0,9),(9,10),(10,11),(11,12),  # Middle finger
-                    (0,13),(13,14),(14,15),(15,16),# Ring finger
-                    (0,17),(17,18),(18,19),(19,20),# Pinky
-                    (5,9),(9,13),(13,17)           # Palm knuckle line
-                ]
+            for i in range(num_hands):
+                hand_landmarks = result_snapshot.hand_landmarks[i]
 
-                # Draw the skeleton lines
+                # Flip label to correct for mirrored frame
+                raw_label  = result_snapshot.handedness[i][0].display_name
+                hand_label = "Left" if raw_label == "Right" else "Right"
+
+                # Draw skeleton lines
                 h, w, _ = frame.shape
                 for a, b in HAND_CONNECTIONS:
                     x1, y1 = int(hand_landmarks[a].x * w), int(hand_landmarks[a].y * h)
@@ -188,16 +206,31 @@ with HandLandmarker.create_from_options(options) as landmarker:
                     cx, cy = int(lm.x * w), int(lm.y * h)
                     cv2.circle(frame, (cx, cy), 4, (255, 255, 255), -1)
 
+                # Draw hand label above the wrist
+                wrist_x = int(hand_landmarks[0].x * w)
+                wrist_y = int(hand_landmarks[0].y * h)
+                cv2.putText(frame, hand_label, (wrist_x - 20, wrist_y - 20),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+
                 orientation  = get_orientation(hand_landmarks)
                 finger_count = count_fingers(hand_landmarks, hand_label, orientation)
                 palm_facing  = get_palm_facing(hand_landmarks, hand_label, orientation)
 
-                cv2.putText(frame, f"Fingers : {finger_count}", (10, 50),
-                            cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 255, 0), 2)
-                cv2.putText(frame, f"Pointing: {orientation}",  (10, 95),
-                            cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 200, 0), 2)
-                cv2.putText(frame, f"Palm    : {palm_facing}",  (10, 135),
-                            cv2.FONT_HERSHEY_SIMPLEX, 1.0, (200, 100, 255), 2)
+                # Left hand: top-left corner
+                # Right hand: top-right corner
+                if hand_label == "Left":
+                    x_pos = 10
+                else:
+                    x_pos = w - 230
+
+                cv2.putText(frame, f"{hand_label} hand",        (x_pos, 30),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+                cv2.putText(frame, f"Fingers : {finger_count}", (x_pos, 60),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+                cv2.putText(frame, f"Pointing: {orientation}",  (x_pos, 90),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 200, 0), 2)
+                cv2.putText(frame, f"Palm    : {palm_facing}",  (x_pos, 120),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 100, 255), 2)
 
         cv2.imshow("Hand Gesture", frame)
 
