@@ -188,6 +188,35 @@ def detect_left_hand_command(finger_states, orientation):
 
     return direction_map.get(orientation, None)
 
+def detect_rtl(gesture_result, left_finger_states):
+    """
+    RTL triggers when both hands are closed fists simultaneously.
+    Right hand fist is detected via gesture recognizer (Closed_Fist).
+    Left hand fist is detected via finger states (all fingers curled).
+    """
+    # Check right hand is a closed fist via gesture recognizer
+    right_fist = False
+    if gesture_result and gesture_result.gestures:
+        for i, gestures in enumerate(gesture_result.gestures):
+            if not gestures:
+                continue
+            hand_label = gesture_result.handedness[i][0].display_name
+            hand_label = "Left" if hand_label == "Right" else "Right"
+            if hand_label == "Right" and gestures[0].category_name == "Closed_Fist":
+                right_fist = True
+
+    # Check left hand is a closed fist via finger states
+    left_fist = (
+        left_finger_states is not None and
+        not left_finger_states["thumb"] and
+        not left_finger_states["index"] and
+        not left_finger_states["middle"] and
+        not left_finger_states["ring"] and
+        not left_finger_states["pinky"]
+    )
+
+    return right_fist and left_fist
+
 # --- Shared result state ---
 # The new API runs detection in a callback on a separate thread,
 # so we store the latest result in a variable the main loop can read
@@ -265,6 +294,9 @@ with HandLandmarker.create_from_options(options) as landmarker, \
                 len(result_snapshot.handedness)
             )
 
+            # Store left hand finger states so RTL can check both hands together
+            left_finger_states = None
+
             for i in range(num_hands):
                 hand_landmarks = result_snapshot.hand_landmarks[i]
 
@@ -276,6 +308,8 @@ with HandLandmarker.create_from_options(options) as landmarker, \
                 palm_facing  = get_palm_facing(hand_landmarks, hand_label, orientation)
                 finger_states = get_finger_states(hand_landmarks, hand_label, orientation)
 
+                if hand_label == "Left":
+                    left_finger_states = finger_states
 
                 # Draw skeleton lines
                 h, w, _ = frame.shape
@@ -286,39 +320,10 @@ with HandLandmarker.create_from_options(options) as landmarker, \
 
                 # Draw landmark dots
                 # Draw landmark dots — color TIPs red if finger is counted as extended
-                for lm_idx, lm in enumerate(hand_landmarks):
+                # Draw landmark dots
+                for lm in hand_landmarks:
                     cx, cy = int(lm.x * w), int(lm.y * h)
-
-                    # Check if this landmark is a fingertip that is currently extended
-                    wrist = hand_landmarks[0]
-                    # Thumb tip visual cue (landmark 4) — separate logic from other fingers
-                    if lm_idx == 4:
-                        thumb_extended = False
-                        if palm_facing == "TOWARD":
-                            if orientation in ("UP", "DOWN"):
-                                if (hand_label == "Right" and lm.x < wrist.x - 0.02) or \
-                                (hand_label == "Left"  and lm.x > wrist.x + 0.02):
-                                    thumb_extended = True
-                            elif orientation in ("LEFT", "RIGHT"):
-                                if abs(lm.y - wrist.y) > 0.05:
-                                    thumb_extended = True
-                        color = (0, 0, 255) if thumb_extended else (255, 255, 255)
-                        cv2.circle(frame, (cx, cy), 8, color, -1)
-                        continue  # Skip the rest of the loop for this landmark
-
-                    if lm_idx in FINGER_TIPS[1:]:  # Index, middle, ring, pinky tips only
-                        pip_idx = FINGER_PIPS[FINGER_TIPS.index(lm_idx)]  # Match tip to its PIP
-                        pip = hand_landmarks[pip_idx]
-
-                        tip_dist = ((lm.x - wrist.x) ** 2 + (lm.y - wrist.y) ** 2) ** 0.5
-                        pip_dist = ((pip.x - wrist.x) ** 2 + (pip.y - wrist.y) ** 2) ** 0.5
-
-                        if tip_dist > pip_dist * 1.2:  # Same threshold as get_finger_states
-                            cv2.circle(frame, (cx, cy), 8, (0, 0, 255), -1)   # Red = extended
-                        else:
-                            cv2.circle(frame, (cx, cy), 6, (255, 255, 255), -1)  # White = curled
-                    else:
-                        cv2.circle(frame, (cx, cy), 4, (255, 255, 255), -1)  # White = non-tip
+                    cv2.circle(frame, (cx, cy), 4, (255, 255, 255), -1)
 
                 # Draw hand label above the wrist
                 wrist_x = int(hand_landmarks[0].x * w)
@@ -357,6 +362,14 @@ with HandLandmarker.create_from_options(options) as landmarker, \
                     lh_command = detect_left_hand_command(finger_states, orientation)
                     cv2.putText(frame, f"Command : {lh_command}", (x_pos, 150),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+                    
+            # RTL check — runs after both hands have been processed
+            rtl_active = detect_rtl(latest_gesture_result, left_finger_states)
+            if rtl_active:
+                # Display RTL warning prominently in the center of the screen
+                cv2.putText(frame, "!!! RTL ACTIVATED !!!",
+                            (w // 2 - 200, h // 2),
+                            cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 3)
 
         cv2.imshow("Hand Gesture", frame)
 
