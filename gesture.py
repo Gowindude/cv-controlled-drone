@@ -2,6 +2,12 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
+# Gesture Recognizer classes — used for right hand gestures
+# where thumb detection needs to be more accurate
+GestureRecognizer = mp.tasks.vision.GestureRecognizer
+GestureRecognizerOptions = mp.tasks.vision.GestureRecognizerOptions
+GestureRecognizerResult = mp.tasks.vision.GestureRecognizerResult
+
 # --- New MediaPipe API classes ---
 # These replace the old mp.solutions.hands approach
 BaseOptions = mp.tasks.BaseOptions
@@ -115,10 +121,56 @@ def get_palm_facing(landmarks, hand_label, orientation):
 
     return "UNKNOWN"
 
+def get_right_hand_gesture(gesture_result):
+    """
+    Reads the latest gesture recognizer result and returns the
+    detected gesture name for the right hand only.
+    Maps MediaPipe gesture names to our drone commands.
+    Returns None if no matching gesture found.
+    """
+    if not gesture_result or not gesture_result.gestures:
+        return None
+
+    # Check each detected hand in the gesture result
+    for i, gestures in enumerate(gesture_result.gestures):
+        if not gestures:
+            continue
+
+        # Get the hand label for this detection
+        hand_label = gesture_result.handedness[i][0].display_name
+        # Flip label to match our mirrored frame convention
+        hand_label = "Left" if hand_label == "Right" else "Right"
+
+        if hand_label != "Right":
+            continue
+
+        # Get the top gesture prediction
+        gesture_name = gestures[0].category_name
+
+
+        # Map MediaPipe gesture names to drone commands
+        gesture_map = {
+            "Thumb_Up":    "TAKEOFF",
+            "ILoveYou":    "DESCEND",   # Rock sign = index + pinky
+            "Open_Palm":   "ASCEND",    # Four fingers up
+            "Closed_Fist": "RTL_READY", # One fist — need both for RTL
+        }
+
+        return gesture_map.get(gesture_name, None)
+
+    return None
+
 # --- Shared result state ---
 # The new API runs detection in a callback on a separate thread,
 # so we store the latest result in a variable the main loop can read
 latest_result = None
+
+# Separate result store for the gesture recognizer
+latest_gesture_result = None
+
+def on_gesture_result(result: GestureRecognizerResult, output_image: mp.Image, timestamp_ms: int):
+    global latest_gesture_result
+    latest_gesture_result = result
 
 def on_result(result: HandLandmarkerResult, output_image: mp.Image, timestamp_ms: int):
     global latest_result
@@ -136,9 +188,22 @@ options = HandLandmarkerOptions(
     result_callback=on_result                    # Called automatically each frame
 )
 
+# Gesture recognizer runs alongside the hand landmarker
+# handles right hand gestures where thumb accuracy matters
+gesture_options = GestureRecognizerOptions(
+    base_options=BaseOptions(model_asset_path="gesture_recognizer.task"),
+    running_mode=VisionRunningMode.LIVE_STREAM,
+    num_hands=1,                          # Only right hand needs this model
+    min_hand_detection_confidence=0.7,
+    min_hand_presence_confidence=0.7,
+    min_tracking_confidence=0.7,
+    result_callback=on_gesture_result
+)
+
 cap = cv2.VideoCapture(0)  # 0 = default webcam
 
-with HandLandmarker.create_from_options(options) as landmarker:
+with HandLandmarker.create_from_options(options) as landmarker, \
+     GestureRecognizer.create_from_options(gesture_options) as gesture_recognizer:
     while True:
         success, frame = cap.read()
         if not success:
@@ -156,6 +221,9 @@ with HandLandmarker.create_from_options(options) as landmarker:
         # Send frame to landmarker — result comes back via on_result callback
         timestamp_ms = int(cap.get(cv2.CAP_PROP_POS_MSEC))
         landmarker.detect_async(mp_image, timestamp_ms)
+
+        # Send frame to gesture recognizer as well
+        gesture_recognizer.recognize_async(mp_image, timestamp_ms)
 
         # Draw results if we have them
         if latest_result:
@@ -251,6 +319,11 @@ with HandLandmarker.create_from_options(options) as landmarker:
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 200, 0), 2)
                 cv2.putText(frame, f"Palm    : {palm_facing}",  (x_pos, 120),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 100, 255), 2)
+                # Get right hand drone command from gesture recognizer
+                if hand_label == "Right":
+                    rh_gesture = get_right_hand_gesture(latest_gesture_result)
+                    cv2.putText(frame, f"Command : {rh_gesture}", (x_pos, 150),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
 
         cv2.imshow("Hand Gesture", frame)
 
