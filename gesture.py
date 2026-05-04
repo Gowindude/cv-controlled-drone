@@ -41,8 +41,6 @@ def count_fingers(landmarks, hand_label, orientation):
     wrist = landmarks[0]
 
     # --- Thumb ---
-    # Still use axis comparison for thumb since it extends sideways,
-    # but compare tip to wrist with a looser threshold
     if orientation in ("UP", "DOWN"):
         if hand_label == "Right":
             if landmarks[4].x < landmarks[0].x - 0.02:
@@ -57,18 +55,17 @@ def count_fingers(landmarks, hand_label, orientation):
     # --- Four fingers ---
     # Distance from wrist to tip vs wrist to knuckle (MCP, the base joint)
     # MCP joints are landmarks 5, 9, 13, 17
-    FINGER_MCPS = [5, 9, 13, 17]
-    for tip_idx, mcp_idx in zip(FINGER_TIPS[1:], FINGER_MCPS):
+    # PIP joints (middle knuckle) — landmark 6, 10, 14, 18
+    # Using PIP instead of MCP gives a bigger gap between extended and curled
+    FINGER_PIPS_CHECK = [6, 10, 14, 18]
+    for tip_idx, pip_idx in zip(FINGER_TIPS[1:], FINGER_PIPS_CHECK):
         tip = landmarks[tip_idx]
-        mcp = landmarks[mcp_idx]
+        pip = landmarks[pip_idx]
 
-        # Euclidean distance from wrist to tip
         tip_dist = ((tip.x - wrist.x) ** 2 + (tip.y - wrist.y) ** 2) ** 0.5
-        # Euclidean distance from wrist to knuckle
-        mcp_dist = ((mcp.x - wrist.x) ** 2 + (mcp.y - wrist.y) ** 2) ** 0.5
+        pip_dist = ((pip.x - wrist.x) ** 2 + (pip.y - wrist.y) ** 2) ** 0.5
 
-        # Finger is extended if tip is farther from wrist than its knuckle
-        if tip_dist > mcp_dist * 1.2:  # 1.2 gives a small buffer to avoid false positives
+        if tip_dist > pip_dist * 1.3: #threshold to determine if finger is extended
             count += 1
 
     return count
@@ -189,6 +186,11 @@ with HandLandmarker.create_from_options(options) as landmarker:
                 raw_label  = result_snapshot.handedness[i][0].display_name
                 hand_label = "Left" if raw_label == "Right" else "Right"
 
+                orientation  = get_orientation(hand_landmarks)
+                palm_facing  = get_palm_facing(hand_landmarks, hand_label, orientation)
+                finger_count = count_fingers(hand_landmarks, hand_label, orientation)
+
+
                 # Draw skeleton lines
                 h, w, _ = frame.shape
                 for a, b in HAND_CONNECTIONS:
@@ -197,19 +199,46 @@ with HandLandmarker.create_from_options(options) as landmarker:
                     cv2.line(frame, (x1, y1), (x2, y2), (0, 200, 200), 2)
 
                 # Draw landmark dots
-                for lm in hand_landmarks:
+                # Draw landmark dots — color TIPs red if finger is counted as extended
+                for lm_idx, lm in enumerate(hand_landmarks):
                     cx, cy = int(lm.x * w), int(lm.y * h)
-                    cv2.circle(frame, (cx, cy), 4, (255, 255, 255), -1)
+
+                    # Check if this landmark is a fingertip that is currently extended
+                    wrist = hand_landmarks[0]
+                    # Thumb tip visual cue (landmark 4) — separate logic from other fingers
+                    if lm_idx == 4:
+                        thumb_extended = False
+                        if palm_facing == "TOWARD":
+                            if orientation in ("UP", "DOWN"):
+                                if (hand_label == "Right" and lm.x < wrist.x - 0.02) or \
+                                (hand_label == "Left"  and lm.x > wrist.x + 0.02):
+                                    thumb_extended = True
+                            elif orientation in ("LEFT", "RIGHT"):
+                                if abs(lm.y - wrist.y) > 0.05:
+                                    thumb_extended = True
+                        color = (0, 0, 255) if thumb_extended else (255, 255, 255)
+                        cv2.circle(frame, (cx, cy), 8, color, -1)
+                        continue  # Skip the rest of the loop for this landmark
+
+                    if lm_idx in FINGER_TIPS[1:]:  # Index, middle, ring, pinky tips only
+                        pip_idx = FINGER_PIPS[FINGER_TIPS.index(lm_idx)]  # Match tip to its PIP
+                        pip = hand_landmarks[pip_idx]
+
+                        tip_dist = ((lm.x - wrist.x) ** 2 + (lm.y - wrist.y) ** 2) ** 0.5
+                        pip_dist = ((pip.x - wrist.x) ** 2 + (pip.y - wrist.y) ** 2) ** 0.5
+
+                        if tip_dist > pip_dist * 1.2:  # Same threshold as count_fingers
+                            cv2.circle(frame, (cx, cy), 8, (0, 0, 255), -1)   # Red = extended
+                        else:
+                            cv2.circle(frame, (cx, cy), 6, (255, 255, 255), -1)  # White = curled
+                    else:
+                        cv2.circle(frame, (cx, cy), 4, (255, 255, 255), -1)  # White = non-tip
 
                 # Draw hand label above the wrist
                 wrist_x = int(hand_landmarks[0].x * w)
                 wrist_y = int(hand_landmarks[0].y * h)
                 cv2.putText(frame, hand_label, (wrist_x - 20, wrist_y - 20),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
-
-                orientation  = get_orientation(hand_landmarks)
-                finger_count = count_fingers(hand_landmarks, hand_label, orientation)
-                palm_facing  = get_palm_facing(hand_landmarks, hand_label, orientation)
 
                 # Left hand: top-left corner
                 # Right hand: top-right corner
