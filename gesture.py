@@ -160,6 +160,34 @@ def get_right_hand_gesture(gesture_result):
 
     return None
 
+def detect_left_hand_command(finger_states, orientation):
+    """
+    Detects directional commands from the left hand.
+    All commands use index + middle fingers extended, other fingers curled.
+    The direction is determined by which way the hand is pointing.
+    Returns a command string or None if no match.
+    """
+    # Check that exactly index and middle are extended, others curled
+    correct_fingers = (
+        finger_states["index"] and
+        finger_states["middle"] and
+        not finger_states["ring"] and
+        not finger_states["pinky"]
+    )
+
+    if not correct_fingers:
+        return None
+
+    # Map orientation to drone command
+    direction_map = {
+        "UP":    "FORWARD",
+        "DOWN":  "BACKWARD",
+        "LEFT":  "MOVE LEFT",
+        "RIGHT": "MOVE RIGHT"
+    }
+
+    return direction_map.get(orientation, None)
+
 # --- Shared result state ---
 # The new API runs detection in a callback on a separate thread,
 # so we store the latest result in a variable the main loop can read
@@ -323,6 +351,11 @@ with HandLandmarker.create_from_options(options) as landmarker, \
                 if hand_label == "Right":
                     rh_gesture = get_right_hand_gesture(latest_gesture_result)
                     cv2.putText(frame, f"Command : {rh_gesture}", (x_pos, 150),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+                # Get left hand drone command
+                if hand_label == "Left":
+                    lh_command = detect_left_hand_command(finger_states, orientation)
+                    cv2.putText(frame, f"Command : {lh_command}", (x_pos, 150),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
 
         cv2.imshow("Hand Gesture", frame)
