@@ -31,44 +31,34 @@ HAND_CONNECTIONS = [
 ]
 
 
-def count_fingers(landmarks, hand_label, orientation):
+def get_finger_states(landmarks, hand_label, orientation):
     """
-    Returns how many fingers are up (0-5).
-    Uses distance from wrist to tip vs wrist to knuckle — works in any orientation.
-    If tip is farther from wrist than knuckle, the finger is extended.
+    Returns a dictionary of which fingers are extended.
+    {"thumb": bool, "index": bool, "middle": bool, "ring": bool, "pinky": bool}
     """
-    count = 0
+    states = {}
     wrist = landmarks[0]
 
     # --- Thumb ---
     if orientation in ("UP", "DOWN"):
         if hand_label == "Right":
-            if landmarks[4].x < landmarks[0].x - 0.02:
-                count += 1
+            states["thumb"] = landmarks[4].x < landmarks[0].x - 0.02
         else:
-            if landmarks[4].x > landmarks[0].x + 0.02:
-                count += 1
+            states["thumb"] = landmarks[4].x > landmarks[0].x + 0.02
     elif orientation in ("LEFT", "RIGHT"):
-        if abs(landmarks[4].y - landmarks[0].y) > 0.05:
-            count += 1
+        states["thumb"] = abs(landmarks[4].y - landmarks[0].y) > 0.05
 
-    # --- Four fingers ---
-    # Distance from wrist to tip vs wrist to knuckle (MCP, the base joint)
-    # MCP joints are landmarks 5, 9, 13, 17
-    # PIP joints (middle knuckle) — landmark 6, 10, 14, 18
-    # Using PIP instead of MCP gives a bigger gap between extended and curled
+    # --- Four fingers using PIP distance method ---
+    finger_names = ["index", "middle", "ring", "pinky"]
     FINGER_PIPS_CHECK = [6, 10, 14, 18]
-    for tip_idx, pip_idx in zip(FINGER_TIPS[1:], FINGER_PIPS_CHECK):
+    for name, tip_idx, pip_idx in zip(finger_names, FINGER_TIPS[1:], FINGER_PIPS_CHECK):
         tip = landmarks[tip_idx]
         pip = landmarks[pip_idx]
-
         tip_dist = ((tip.x - wrist.x) ** 2 + (tip.y - wrist.y) ** 2) ** 0.5
         pip_dist = ((pip.x - wrist.x) ** 2 + (pip.y - wrist.y) ** 2) ** 0.5
+        states[name] = tip_dist > pip_dist * 1.2
 
-        if tip_dist > pip_dist * 1.3: #threshold to determine if finger is extended
-            count += 1
-
-    return count
+    return states
 
 def get_orientation(landmarks):
     """
@@ -188,7 +178,7 @@ with HandLandmarker.create_from_options(options) as landmarker:
 
                 orientation  = get_orientation(hand_landmarks)
                 palm_facing  = get_palm_facing(hand_landmarks, hand_label, orientation)
-                finger_count = count_fingers(hand_landmarks, hand_label, orientation)
+                finger_states = get_finger_states(hand_landmarks, hand_label, orientation)
 
 
                 # Draw skeleton lines
@@ -227,7 +217,7 @@ with HandLandmarker.create_from_options(options) as landmarker:
                         tip_dist = ((lm.x - wrist.x) ** 2 + (lm.y - wrist.y) ** 2) ** 0.5
                         pip_dist = ((pip.x - wrist.x) ** 2 + (pip.y - wrist.y) ** 2) ** 0.5
 
-                        if tip_dist > pip_dist * 1.2:  # Same threshold as count_fingers
+                        if tip_dist > pip_dist * 1.2:  # Same threshold as get_finger_states
                             cv2.circle(frame, (cx, cy), 8, (0, 0, 255), -1)   # Red = extended
                         else:
                             cv2.circle(frame, (cx, cy), 6, (255, 255, 255), -1)  # White = curled
@@ -237,8 +227,8 @@ with HandLandmarker.create_from_options(options) as landmarker:
                 # Draw hand label above the wrist
                 wrist_x = int(hand_landmarks[0].x * w)
                 wrist_y = int(hand_landmarks[0].y * h)
-                cv2.putText(frame, hand_label, (wrist_x - 20, wrist_y - 20),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+
+                
 
                 # Left hand: top-left corner
                 # Right hand: top-right corner
@@ -247,9 +237,15 @@ with HandLandmarker.create_from_options(options) as landmarker:
                 else:
                     x_pos = w - 230
 
+                # Show which fingers are up as T/F for each finger
+                states_str = " ".join([k[0].upper() for k, v in finger_states.items() if v])
+                cv2.putText(frame, f"Up: {states_str}", (x_pos, 60),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+
                 cv2.putText(frame, f"{hand_label} hand",        (x_pos, 30),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
-                cv2.putText(frame, f"Fingers : {finger_count}", (x_pos, 60),
+                states_str = " ".join([k[0].upper() for k, v in finger_states.items() if v])
+                cv2.putText(frame, f"Up: {states_str}", (x_pos, 60),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
                 cv2.putText(frame, f"Pointing: {orientation}",  (x_pos, 90),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 200, 0), 2)
